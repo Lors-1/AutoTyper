@@ -11,6 +11,7 @@ import random
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -18,10 +19,19 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import urllib.error
 import urllib.request
+import webbrowser
 import winsound
 import keyboard
 import pyperclip
 from pynput.keyboard import Controller, Key
+
+# ==================== معلومات الإصدار والتحديث والروابط ====================
+APP_VERSION = '1.0.0'
+REMOTE_CONFIG_URL = (
+    'https://raw.githubusercontent.com/Lors-1/AutoTyper/refs/heads/main/remote.json'
+)
+DEFAULT_SERVER_NAME = 'سيرفرنا'
+DEFAULT_SERVER_URL = 'https://discord.gg/vvu'
 
 # تفعيل دقة DPI الحقيقية لويندوز لتطابق إحداثيات الماوس مع الشاشة 100%
 try:
@@ -426,8 +436,10 @@ class AutoTyperSpaceSymbol:
 
     def __init__(self, root):
         self.root = root
-        self.root.title('اداءه تسطير Pro - By : Lors')
-        self.root.geometry('525x785')
+        self.root.title(
+            f'اداءه تسطير Pro v{APP_VERSION} - صنع من x4r3 و u26l'
+        )
+        self.root.geometry('525x795')
         self.root.minsize(485, 620)
         self.is_running = False
         self.is_oneshot_running = False
@@ -438,6 +450,11 @@ class AutoTyperSpaceSymbol:
         self._adv_ocr_widgets = {}
         self.has_placeholder = True
         self.mention_has_placeholder = True
+
+        # التحديث التلقائي وزر السيرفر المتغيّر
+        self.current_server_name = DEFAULT_SERVER_NAME
+        self.current_server_url = DEFAULT_SERVER_URL
+        self._update_in_progress = False
 
         # القيم الافتراضية الأساسية
         self.start_key = 'f1'
@@ -470,7 +487,7 @@ class AutoTyperSpaceSymbol:
         self.anti_spam_min = 1.0
         self.anti_spam_max = 2.0
         self.enable_countdown = False
-        self.discord_format = 'none'  # none, bold, spoiler, code
+        self.discord_format = 'none'
         self.enable_dynamic_vars = False
         self.enable_auto_timer = False
         self.auto_timer_minutes = 5
@@ -533,7 +550,6 @@ class AutoTyperSpaceSymbol:
         self.chars_typed = 0
         self.start_time = 0
 
-        # محركات OCR (لا تشتغل إلا عند تفعيل قراءة الشاشة)
         self.win_ocr_worker = WindowsNativeOCRWorker()
         self.ollama_proc = None
         self.easyocr_reader = None
@@ -549,7 +565,132 @@ class AutoTyperSpaceSymbol:
         if self.use_screen_ocr_val and self.auto_start_ai_val:
             threading.Thread(target=self.ensure_local_ai_ready, daemon=True).start()
 
+        # فحص التحديث التلقائي وزر السيرفر المتغيّر في الخلفية
+        threading.Thread(target=self.check_remote_updates, daemon=True).start()
+
         self.root.protocol('WM_DELETE_WINDOW', self.on_closing)
+
+    # ==================== التحديث التلقائي وزر السيرفر المتغيّر ====================
+    def open_dynamic_server(self):
+        if self.current_server_url:
+            webbrowser.open(self.current_server_url)
+
+    def _parse_version(self, v_str):
+        try:
+            return tuple(
+                int(x) for x in str(v_str).strip().lstrip('vV').split('.')
+            )
+        except Exception:
+            return (0,)
+
+    def check_remote_updates(self):
+        if not REMOTE_CONFIG_URL:
+            return
+        try:
+            url = f'{REMOTE_CONFIG_URL}?t={int(time.time())}'
+            req = urllib.request.Request(
+                url,
+                headers={
+                    'User-Agent': 'AutoTyperLors-Updater',
+                    'Cache-Control': 'no-cache',
+                },
+            )
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                remote = json.loads(resp.read().decode('utf-8'))
+
+            # تحديث زر السيرفر المتغيّر فوراً
+            new_srv_url = (remote.get('server_url') or '').strip()
+            new_srv_name = (remote.get('server_name') or '').strip()
+            if new_srv_url:
+                self.current_server_url = new_srv_url
+            if new_srv_name:
+                self.current_server_name = new_srv_name
+                self.root.after(
+                    0,
+                    lambda n=new_srv_name: (
+                        self.server_btn.config(text=n)
+                        if hasattr(self, 'server_btn') and self.server_btn.winfo_exists()
+                        else None
+                    ),
+                )
+
+            # التحقق من وجود إصدار أحدث للتحديث التلقائي
+            remote_ver = (remote.get('version') or '').strip()
+            if remote_ver and self._parse_version(remote_ver) > self._parse_version(
+                APP_VERSION
+            ):
+                self._perform_auto_update(remote, remote_ver)
+        except Exception:
+            pass
+
+    def _perform_auto_update(self, remote, remote_ver):
+        if self._update_in_progress:
+            return
+        self._update_in_progress = True
+        try:
+            is_frozen = getattr(sys, 'frozen', False)
+            download_url = (
+                remote.get('exe_url') if is_frozen else remote.get('py_url')
+            ) or ''
+            download_url = download_url.strip()
+            if not download_url:
+                return
+
+            self.update_stats_safe(f'🔄 جاري تنزيل التحديث v{remote_ver}...')
+            req = urllib.request.Request(
+                f'{download_url}?t={int(time.time())}',
+                headers={
+                    'User-Agent': 'AutoTyperLors-Updater',
+                    'Cache-Control': 'no-cache',
+                },
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = resp.read()
+
+            if is_frozen:
+                if len(data) < 1024 or data[:2] != b'MZ':
+                    return
+                current_exe = os.path.abspath(sys.executable)
+                new_exe = current_exe + '.new'
+                with open(new_exe, 'wb') as f:
+                    f.write(data)
+
+                bat_path = os.path.join(
+                    tempfile.gettempdir(), 'lors_autoupdate.bat'
+                )
+                bat_script = (
+                    '@echo off\r\n'
+                    'chcp 65001 > nul\r\n'
+                    'timeout /t 2 /nobreak > nul\r\n'
+                    f'move /y "{new_exe}" "{current_exe}" > nul\r\n'
+                    f'start "" "{current_exe}"\r\n'
+                    'del "%~f0"\r\n'
+                )
+                with open(bat_path, 'w', encoding='utf-8') as f:
+                    f.write(bat_script)
+
+                subprocess.Popen(
+                    ['cmd', '/c', bat_path],
+                    creationflags=0x08000000,
+                )
+                self.root.after(0, self.on_closing)
+            else:
+                code_text = data.decode('utf-8')
+                compile(code_text, '<update>', 'exec')
+                current_py = os.path.abspath(__file__)
+                tmp_py = current_py + '.tmp'
+                with open(tmp_py, 'w', encoding='utf-8') as f:
+                    f.write(code_text)
+                os.replace(tmp_py, current_py)
+
+                subprocess.Popen([sys.executable, current_py])
+                self.root.after(0, self.on_closing)
+        except Exception:
+            self.update_stats_safe(
+                '⚠️ تعذر التحديث التلقائي — الأداة تعمل طبيعي'
+            )
+        finally:
+            self._update_in_progress = False
 
     def _find_tesseract_exe(self):
         candidates = [
@@ -691,6 +832,30 @@ class AutoTyperSpaceSymbol:
             command=self.toggle_topmost,
         ).pack(pady=1)
 
+        # زر السيرفر المتغيّر + الحقوق
+        footer_row = tk.Frame(bottom_bar, bg=bg_color)
+        footer_row.pack(fill='x', pady=(2, 0))
+
+        self.server_btn = tk.Button(
+            footer_row,
+            text=self.current_server_name,
+            font=('Segoe UI', 8, 'bold'),
+            bg='#5865F2',
+            fg='white',
+            relief='flat',
+            cursor='hand2',
+            command=self.open_dynamic_server,
+        )
+        self.server_btn.pack(side='left', fill='x', expand=True, padx=(0, 4))
+
+        tk.Label(
+            footer_row,
+            text=f'صنع من x4r3 و u26l | v{APP_VERSION}',
+            bg=bg_color,
+            fg='#a6adc8',
+            font=('Segoe UI', 8, 'bold'),
+        ).pack(side='right', padx=4)
+
         # ===== منطقة المحتوى القابلة للتمرير =====
         scroll_container = tk.Frame(self.root, bg=bg_color)
         scroll_container.pack(side='top', fill='both', expand=True)
@@ -726,11 +891,11 @@ class AutoTyperSpaceSymbol:
 
         self.root.bind('<MouseWheel>', self._on_mousewheel)
 
-        # ===== العنوان =====
+        # ===== العنوان والحقوق =====
         tk.Label(
             self.content_frame,
-            text='أداة التسطير الشاملة Pro - By : Lors',
-            font=('Segoe UI', 12, 'bold'),
+            text=f'أداة التسطير الشاملة Pro - صنع من x4r3 و u26l',
+            font=('Segoe UI', 11, 'bold'),
             bg=bg_color,
             fg=accent_color,
         ).pack(pady=4)
@@ -1339,7 +1504,6 @@ class AutoTyperSpaceSymbol:
     def format_mentions(self, mention_text):
         if not mention_text:
             return ''
-        # يحول أي أيدي ديسكورد خام (17 إلى 20 رقم) إلى <@ID> ويترك الجاهز كما هو
         formatted = re.sub(
             r'(?<![<@!&#\d])(\d{17,20})(?![\d>])',
             r'<@\1>',
@@ -3297,7 +3461,6 @@ class AutoTyperSpaceSymbol:
             command=self.open_session_log_file,
         ).pack(fill='x', padx=6, pady=3)
 
-        # تمرير عجلة الماوس داخل التبويبات القابلة للتمرير في الإعدادات المتقدمة
         def _on_adv_mousewheel(event):
             if isinstance(event.widget, (tk.Text, ttk.Combobox)):
                 return
@@ -3309,7 +3472,6 @@ class AutoTyperSpaceSymbol:
 
         adv_win.bind('<MouseWheel>', _on_adv_mousewheel)
 
-        # ---------------- زر الحفظ والإغلاق ----------------
         def save_adv_and_close():
             try:
                 self.paste_delay_ms = max(5, int(paste_spin.get()))
@@ -3325,10 +3487,8 @@ class AutoTyperSpaceSymbol:
                 self.auto_timer_minutes = max(1, int(auto_timer_spin.get()))
                 self.opacity_val = float(opacity_scale.get())
 
-                # حفظ إعدادات قراءة الشاشة OCR + AI
                 _sync_ocr_fields_live()
 
-                # حفظ Hold + Macro
                 self.enable_hold_macro = hm_enable_var.get()
                 self.hold_macro_hotkey = hm_hotkey_holder['key']
                 self.hold_macro_mode = hm_mode_var.get()
@@ -3339,14 +3499,12 @@ class AutoTyperSpaceSymbol:
                 if not self.enable_hold_macro and self.hold_macro_running:
                     self.stop_hold_macro()
 
-                # حفظ تبديل الكلمات
                 self.enable_word_shuffle = ws_enable_var.get()
                 self.word_shuffle_mode = ws_mode_var.get()
                 self.word_shuffle_keep_first = ws_first_var.get()
                 self.word_shuffle_keep_last = ws_last_var.get()
                 self.word_shuffle_preserve_punct = ws_punct_var.get()
 
-                # حفظ مزايا Pro
                 self.enable_stealth_zw = zw_var.get()
                 self.enable_arabic_kashida = kashida_var.get()
                 self.kashida_intensity = max(1, min(6, int(kash_spin.get())))
@@ -3528,7 +3686,6 @@ class AutoTyperSpaceSymbol:
                 self.auto_timer_minutes = data.get('auto_timer_minutes', 5)
                 self.opacity_val = data.get('opacity_val', 1.0)
 
-                # OCR + AI
                 self.use_screen_ocr_val = data.get('use_screen_ocr_val', False)
                 self.watch_change_only_val = data.get('watch_change_only_val', False)
                 self.screen_region_val = data.get('screen_region_val', None)
@@ -3543,7 +3700,6 @@ class AutoTyperSpaceSymbol:
                 if isinstance(loaded_typo, dict):
                     self.typo_dict = loaded_typo
 
-                # Hold + Macro
                 self.enable_hold_macro = data.get('enable_hold_macro', False)
                 self.hold_macro_hotkey = data.get('hold_macro_hotkey', 'f4')
                 self.hold_macro_mode = data.get('hold_macro_mode', 'hold_plus_macro')
@@ -3552,7 +3708,6 @@ class AutoTyperSpaceSymbol:
                 self.macro_sequence = data.get('macro_sequence', 'space, e')
                 self.macro_interval_ms = data.get('macro_interval_ms', 150)
 
-                # تبديل الكلمات
                 self.enable_word_shuffle = data.get('enable_word_shuffle', False)
                 self.word_shuffle_mode = data.get('word_shuffle_mode', 'swap_adjacent')
                 self.word_shuffle_keep_first = data.get('word_shuffle_keep_first', False)
@@ -3561,7 +3716,6 @@ class AutoTyperSpaceSymbol:
                     'word_shuffle_preserve_punct', True
                 )
 
-                # مزايا Pro
                 self.enable_stealth_zw = data.get('enable_stealth_zw', False)
                 self.enable_arabic_kashida = data.get('enable_arabic_kashida', False)
                 self.kashida_intensity = data.get('kashida_intensity', 2)
@@ -3661,7 +3815,6 @@ class AutoTyperSpaceSymbol:
             'enable_auto_timer': self.enable_auto_timer,
             'auto_timer_minutes': self.auto_timer_minutes,
             'opacity_val': self.opacity_val,
-            # OCR + AI
             'use_screen_ocr_val': self.use_screen_ocr_val,
             'watch_change_only_val': self.watch_change_only_val,
             'screen_region_val': self.screen_region_val,
@@ -3673,7 +3826,6 @@ class AutoTyperSpaceSymbol:
             'reverse_arabic_ocr_val': self.reverse_arabic_ocr_val,
             'enable_typo_fix_val': self.enable_typo_fix_val,
             'typo_dict': dict(self.typo_dict),
-            # Hold + Macro
             'enable_hold_macro': self.enable_hold_macro,
             'hold_macro_hotkey': self.hold_macro_hotkey,
             'hold_macro_mode': self.hold_macro_mode,
@@ -3681,13 +3833,11 @@ class AutoTyperSpaceSymbol:
             'hold_key_target': self.hold_key_target,
             'macro_sequence': self.macro_sequence,
             'macro_interval_ms': self.macro_interval_ms,
-            # تبديل الكلمات
             'enable_word_shuffle': self.enable_word_shuffle,
             'word_shuffle_mode': self.word_shuffle_mode,
             'word_shuffle_keep_first': self.word_shuffle_keep_first,
             'word_shuffle_keep_last': self.word_shuffle_keep_last,
             'word_shuffle_preserve_punct': self.word_shuffle_preserve_punct,
-            # مزايا Pro
             'enable_stealth_zw': self.enable_stealth_zw,
             'enable_arabic_kashida': self.enable_arabic_kashida,
             'kashida_intensity': self.kashida_intensity,
