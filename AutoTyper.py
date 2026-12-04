@@ -26,7 +26,7 @@ import pyperclip
 from pynput.keyboard import Controller, Key
 
 # ==================== معلومات الإصدار والتحديث والروابط ====================
-APP_VERSION = '2.0.4'
+APP_VERSION = '2.0.6'
 REMOTE_CONFIG_URL = (
     'https://raw.githubusercontent.com/Lors-1/AutoTyper/refs/heads/main/remote.json'
 )
