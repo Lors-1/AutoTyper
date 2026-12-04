@@ -1,7 +1,9 @@
 {
-    "version": "1.0.0",
+    "version": "2.0.4",
     "exe_url": "https://github.com/Lors-1/AutoTyper/releases/latest/download/AutoTyper.exe",
     "py_url": "https://raw.githubusercontent.com/Lors-1/AutoTyper/refs/heads/main/AutoTyper.py",
     "server_name": "سيرفرنا",
-    "server_url": "https://discord.gg/vvu"
+    "server_url": "https://discord.gg/vvu",
+    "channel_name": "📺 قناتي",
+    "channel_url": "https://youtube.com/@YOUR_CHANNEL"
 }
