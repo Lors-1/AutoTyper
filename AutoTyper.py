@@ -2,7 +2,7 @@ import asyncio
 import base64
 from collections import deque
 import ctypes
-from datetime import datetime
+from datetime import datetime, timezone
 import importlib.util
 import io
 import json
@@ -26,12 +26,19 @@ import pyperclip
 from pynput.keyboard import Controller, Key
 
 # ==================== معلومات الإصدار والتحديث والروابط ====================
-APP_VERSION = '1.0.0'
+APP_VERSION = '2.0.4'
 REMOTE_CONFIG_URL = (
     'https://raw.githubusercontent.com/Lors-1/AutoTyper/refs/heads/main/remote.json'
 )
 DEFAULT_SERVER_NAME = 'سيرفرنا'
 DEFAULT_SERVER_URL = 'https://discord.gg/vvu'
+DEFAULT_CHANNEL_NAME = '📺 قناتي'
+DEFAULT_CHANNEL_URL = 'https://youtube.com/@Imd7om'
+SUGGESTIONS_WEBHOOK_URL = (
+    'https://discord.com/api/webhooks/1578317674256015411/'
+    'wt30fGrb1-q6fPugo8JkTcGLny1hyo46n9j3n28O6qo3gcabLpFFVfMdKHLCBH9KBl8G'
+)
+SUGGESTION_COOLDOWN_SEC = 30
 
 # تفعيل دقة DPI الحقيقية لويندوز لتطابق إحداثيات الماوس مع الشاشة 100%
 try:
@@ -437,23 +444,27 @@ class AutoTyperSpaceSymbol:
     def __init__(self, root):
         self.root = root
         self.root.title(
-            f'اداءه تسطير Pro v{APP_VERSION} - صنع من x4r3 و u26l'
+            f'اداءه تسطير v{APP_VERSION} - صنع من x4r3 و u26l'
         )
-        self.root.geometry('525x795')
-        self.root.minsize(485, 620)
+        self.root.geometry('535x805')
+        self.root.minsize(490, 620)
         self.is_running = False
         self.is_oneshot_running = False
         self._save_lock = threading.Lock()
         self._save_timer = None
         self._adv_win = None
+        self._suggest_win = None
+        self._last_suggestion_time = 0.0
         self._adv_listening_cb = None
         self._adv_ocr_widgets = {}
         self.has_placeholder = True
         self.mention_has_placeholder = True
 
-        # التحديث التلقائي وزر السيرفر المتغيّر
+        # التحديث التلقائي وزر السيرفر المتغيّر وزر القناة
         self.current_server_name = DEFAULT_SERVER_NAME
         self.current_server_url = DEFAULT_SERVER_URL
+        self.current_channel_name = DEFAULT_CHANNEL_NAME
+        self.current_channel_url = DEFAULT_CHANNEL_URL
         self._update_in_progress = False
 
         # القيم الافتراضية الأساسية
@@ -565,15 +576,19 @@ class AutoTyperSpaceSymbol:
         if self.use_screen_ocr_val and self.auto_start_ai_val:
             threading.Thread(target=self.ensure_local_ai_ready, daemon=True).start()
 
-        # فحص التحديث التلقائي وزر السيرفر المتغيّر في الخلفية
+        # فحص التحديث التلقائي وزر السيرفر والقناة في الخلفية
         threading.Thread(target=self.check_remote_updates, daemon=True).start()
 
         self.root.protocol('WM_DELETE_WINDOW', self.on_closing)
 
-    # ==================== التحديث التلقائي وزر السيرفر المتغيّر ====================
+    # ==================== التحديث التلقائي وزر السيرفر والقناة ====================
     def open_dynamic_server(self):
         if self.current_server_url:
             webbrowser.open(self.current_server_url)
+
+    def open_dynamic_channel(self):
+        if self.current_channel_url:
+            webbrowser.open(self.current_channel_url)
 
     def _parse_version(self, v_str):
         try:
@@ -598,7 +613,6 @@ class AutoTyperSpaceSymbol:
             with urllib.request.urlopen(req, timeout=6) as resp:
                 remote = json.loads(resp.read().decode('utf-8'))
 
-            # تحديث زر السيرفر المتغيّر فوراً
             new_srv_url = (remote.get('server_url') or '').strip()
             new_srv_name = (remote.get('server_name') or '').strip()
             if new_srv_url:
@@ -614,7 +628,21 @@ class AutoTyperSpaceSymbol:
                     ),
                 )
 
-            # التحقق من وجود إصدار أحدث للتحديث التلقائي
+            new_ch_url = (remote.get('channel_url') or '').strip()
+            new_ch_name = (remote.get('channel_name') or '').strip()
+            if new_ch_url:
+                self.current_channel_url = new_ch_url
+            if new_ch_name:
+                self.current_channel_name = new_ch_name
+                self.root.after(
+                    0,
+                    lambda n=new_ch_name: (
+                        self.channel_btn.config(text=n)
+                        if hasattr(self, 'channel_btn') and self.channel_btn.winfo_exists()
+                        else None
+                    ),
+                )
+
             remote_ver = (remote.get('version') or '').strip()
             if remote_ver and self._parse_version(remote_ver) > self._parse_version(
                 APP_VERSION
@@ -692,6 +720,192 @@ class AutoTyperSpaceSymbol:
         finally:
             self._update_in_progress = False
 
+    # ==================== نظام الاقتراحات عبر Discord Webhook ====================
+    def open_suggestions_window(self):
+        if self._suggest_win is not None and self._suggest_win.winfo_exists():
+            self._suggest_win.lift()
+            return
+
+        bg = '#181825'
+        card = '#313244'
+        fg = '#cdd6f4'
+
+        win = tk.Toplevel(self.root)
+        self._suggest_win = win
+        win.title('💡 اقتراحاتكم — اداءه تسطير')
+        win.geometry('430x380')
+        win.resizable(False, False)
+        win.configure(bg=bg)
+        win.attributes('-topmost', True)
+
+        tk.Label(
+            win,
+            text='💡 شاركنا اقتراحك أو أي مشكلة واجهتك',
+            font=('Segoe UI', 11, 'bold'),
+            bg=bg,
+            fg='#f9e2af',
+        ).pack(pady=(10, 4))
+
+        tk.Label(
+            win,
+            text='اسمك أو يوزرك في ديسكورد:',
+            font=('Segoe UI', 9, 'bold'),
+            bg=bg,
+            fg='#89dceb',
+        ).pack(anchor='w', padx=14, pady=(4, 2))
+
+        user_entry = tk.Entry(
+            win,
+            font=('Segoe UI', 10),
+            bg=card,
+            fg=fg,
+            insertbackground='white',
+            relief='flat',
+        )
+        user_entry.pack(fill='x', padx=14, pady=(0, 8), ipady=4)
+
+        tk.Label(
+            win,
+            text='اكتب اقتراحك هنا:',
+            font=('Segoe UI', 9, 'bold'),
+            bg=bg,
+            fg='#a6e3a1',
+        ).pack(anchor='w', padx=14, pady=(2, 2))
+
+        suggest_text = tk.Text(
+            win,
+            height=8,
+            font=('Segoe UI', 10),
+            bg=card,
+            fg=fg,
+            insertbackground='white',
+            relief='flat',
+            wrap='word',
+        )
+        suggest_text.pack(fill='both', expand=True, padx=14, pady=(0, 8))
+
+        status_lbl = tk.Label(
+            win, text='', font=('Segoe UI', 8, 'bold'), bg=bg, fg='#f9e2af'
+        )
+        status_lbl.pack(pady=(0, 4))
+
+        send_btn = tk.Button(
+            win,
+            text='📤 إرسال الاقتراح',
+            font=('Segoe UI', 10, 'bold'),
+            bg='#a6e3a1',
+            fg='#11111b',
+            relief='flat',
+            cursor='hand2',
+        )
+        send_btn.pack(fill='x', padx=14, pady=(0, 12), ipady=4)
+
+        def _on_send():
+            now = time.time()
+            remaining = int(
+                SUGGESTION_COOLDOWN_SEC - (now - self._last_suggestion_time)
+            )
+            if remaining > 0:
+                status_lbl.config(
+                    text=f'⏳ انتظر {remaining} ثانية قبل إرسال اقتراح جديد',
+                    fg='#fab387',
+                )
+                return
+
+            author = user_entry.get().strip() or 'مجهول'
+            body = suggest_text.get('1.0', tk.END).strip()
+            if not body:
+                status_lbl.config(text='⚠️ اكتب اقتراحك أولاً!', fg='#f38ba8')
+                return
+
+            send_btn.config(state='disabled', text='⏳ جاري الإرسال...')
+            status_lbl.config(text='جاري إرسال اقتراحك إلى ديسكورد...', fg='#f9e2af')
+
+            def _worker():
+                ok, err = self._send_suggestion_webhook(author, body)
+
+                def _done():
+                    if not win.winfo_exists():
+                        return
+                    if ok:
+                        self._last_suggestion_time = time.time()
+                        win.destroy()
+                        self._suggest_win = None
+                        messagebox.showinfo(
+                            'تم الإرسال',
+                            '✅ تم إرسال اقتراحك بنجاح! شكراً لمساهمتك.',
+                        )
+                    else:
+                        send_btn.config(state='normal', text='📤 إرسال الاقتراح')
+                        status_lbl.config(text=f'❌ فشل الإرسال: {err}', fg='#f38ba8')
+
+                self.root.after(0, _done)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        send_btn.config(command=_on_send)
+
+        def _on_close():
+            win.destroy()
+            self._suggest_win = None
+
+        win.protocol('WM_DELETE_WINDOW', _on_close)
+
+    def _send_suggestion_webhook(self, author, suggestion_body):
+        if not SUGGESTIONS_WEBHOOK_URL:
+            return False, 'رابط الويب هوك غير مضبوط'
+        try:
+            pc_name = os.environ.get('COMPUTERNAME', 'غير معروف')
+            payload = {
+                'username': 'اقتراحات اداءه تسطير',
+                'embeds': [{
+                    'title': '💡 اقتراح جديد وصل!',
+                    'color': 0x89B4FA,
+                    'fields': [
+                        {
+                            'name': '👤 الاسم / يوزر ديسكورد',
+                            'value': author[:256],
+                            'inline': True,
+                        },
+                        {
+                            'name': '📦 الإصدار',
+                            'value': f'v{APP_VERSION}',
+                            'inline': True,
+                        },
+                        {
+                            'name': '💻 الجهاز',
+                            'value': pc_name[:128],
+                            'inline': True,
+                        },
+                        {
+                            'name': '📝 نص الاقتراح',
+                            'value': suggestion_body[:1024],
+                            'inline': False,
+                        },
+                    ],
+                    'footer': {'text': 'اداءه تسطير - صنع من x4r3 و u26l'},
+                    'timestamp': datetime.now(timezone.utc).isoformat(),
+                }],
+            }
+            data = json.dumps(payload, ensure_ascii=False).encode('utf-8')
+            req = urllib.request.Request(
+                SUGGESTIONS_WEBHOOK_URL,
+                data=data,
+                headers={
+                    'Content-Type': 'application/json',
+                    'User-Agent': 'AutoTyperLors-Webhook/2.0',
+                },
+                method='POST',
+            )
+            with urllib.request.urlopen(req, timeout=12) as resp:
+                if resp.status in (200, 204):
+                    return True, ''
+                return False, f'HTTP {resp.status}'
+        except urllib.error.HTTPError as e:
+            return False, f'HTTP {e.code}'
+        except Exception as e:
+            return False, str(e)
+
     def _find_tesseract_exe(self):
         candidates = [
             r'C:\Program Files\Tesseract-OCR\tesseract.exe',
@@ -759,7 +973,7 @@ class AutoTyperSpaceSymbol:
             pass
         return False
 
-    # ==================== الواجهة الرئيسية (خفيفة ونظيفة) ====================
+    # ==================== الواجهة الرئيسية ====================
     def setup_ui(self):
         bg_color = '#1e1e2e'
         fg_color = '#cdd6f4'
@@ -832,7 +1046,7 @@ class AutoTyperSpaceSymbol:
             command=self.toggle_topmost,
         ).pack(pady=1)
 
-        # زر السيرفر المتغيّر + الحقوق
+        # أزرار السيرفر والقناة والاقتراحات + الحقوق
         footer_row = tk.Frame(bottom_bar, bg=bg_color)
         footer_row.pack(fill='x', pady=(2, 0))
 
@@ -846,7 +1060,31 @@ class AutoTyperSpaceSymbol:
             cursor='hand2',
             command=self.open_dynamic_server,
         )
-        self.server_btn.pack(side='left', fill='x', expand=True, padx=(0, 4))
+        self.server_btn.pack(side='left', fill='x', expand=True, padx=(0, 3))
+
+        self.channel_btn = tk.Button(
+            footer_row,
+            text=self.current_channel_name,
+            font=('Segoe UI', 8, 'bold'),
+            bg='#FF0000',
+            fg='white',
+            relief='flat',
+            cursor='hand2',
+            command=self.open_dynamic_channel,
+        )
+        self.channel_btn.pack(side='left', fill='x', expand=True, padx=(0, 3))
+
+        self.suggest_btn = tk.Button(
+            footer_row,
+            text='💡 اقتراحاتكم',
+            font=('Segoe UI', 8, 'bold'),
+            bg='#f9e2af',
+            fg='#11111b',
+            relief='flat',
+            cursor='hand2',
+            command=self.open_suggestions_window,
+        )
+        self.suggest_btn.pack(side='left', fill='x', expand=True, padx=(0, 4))
 
         tk.Label(
             footer_row,
@@ -854,7 +1092,7 @@ class AutoTyperSpaceSymbol:
             bg=bg_color,
             fg='#a6adc8',
             font=('Segoe UI', 8, 'bold'),
-        ).pack(side='right', padx=4)
+        ).pack(side='right', padx=2)
 
         # ===== منطقة المحتوى القابلة للتمرير =====
         scroll_container = tk.Frame(self.root, bg=bg_color)
@@ -894,8 +1132,8 @@ class AutoTyperSpaceSymbol:
         # ===== العنوان والحقوق =====
         tk.Label(
             self.content_frame,
-            text=f'أداة التسطير الشاملة Pro - صنع من x4r3 و u26l',
-            font=('Segoe UI', 11, 'bold'),
+            text='اداءه تسطير',
+            font=('Segoe UI', 12, 'bold'),
             bg=bg_color,
             fg=accent_color,
         ).pack(pady=4)
@@ -1827,6 +2065,8 @@ class AutoTyperSpaceSymbol:
             self.stop_all_operations()
             if self._adv_win is not None and self._adv_win.winfo_exists():
                 self._adv_win.withdraw()
+            if self._suggest_win is not None and self._suggest_win.winfo_exists():
+                self._suggest_win.withdraw()
             self.root.withdraw()
             self._is_hidden_boss = True
         else:
